@@ -4,14 +4,17 @@ import { z } from 'zod'
 import { key, threadKey, type ChannelRef, type OutboundMessage, type Trigger } from '../core/index.ts'
 import { KV, type Key } from '../kv.ts'
 import { checkedImText } from '../infra/text.ts'
+import { postJson, postWecomGroup, truncateBytes, WECOM_GROUP_MAX_BYTES } from '../infra/webhook.ts'
+import { WebhookHeaderSchema } from '../policy.ts'
 import { health, sourceContext, type SourceContext } from './host.ts'
 import type { SourceKind } from './kind.ts'
 import { pause } from './poll.ts'
 
 /** The kind id, its default instance's settings key, the default health entry and the source of its Triggers and Channels. */
 export const SOURCE = 'http'
-/** A WeCom group robot accepts at most this many bytes of markdown. */
-export const WECOM_GROUP_MAX_BYTES = 4096
+export { WECOM_GROUP_MAX_BYTES }
+/** The Channel address target of the generic JSON outbound webhook; the forwarding layer names the same id. */
+export const WEBHOOK_TARGET = 'webhook'
 /** Consecutive failed rounds before an endpoint reports an error; one failure stays quiet and is retried at once. */
 const MAX_FAILURES = 3
 /** Largest accepted page, so a wrong endpoint cannot exhaust memory. */
@@ -19,7 +22,6 @@ const MAX_PAGE_CHARS = 5_000_000
 /** The kind an HTTP Source's primary replies go to when `feedbackChatId` names a conversation. */
 const WECOM = 'wecom'
 
-const HeaderSchema = z.object({ name: z.string().regex(/^[A-Za-z0-9-]+$/), value: z.string().max(4000) }).strict()
 /** One event kind the operator accepts, and how it is authorized: a person's submission or a system's own event. */
 const EventSchema = z.object({
   kind: z.string().regex(/^[a-z0-9-]+$/),
@@ -33,15 +35,21 @@ export const HttpConfigSchema = z.object({
   url: z.string().trim().max(2000).default('')
     .refine(value => value === '' || /^https?:\/\/[^\s]+$/.test(value), 'http:// or https:// URL'),
   method: z.enum(['GET', 'POST']).default('GET'),
-  headers: z.array(HeaderSchema).default([]),
+  headers: z.array(WebhookHeaderSchema).default([]),
   intervalSeconds: z.number().int().min(10).max(3600).default(60),
   events: z.array(EventSchema).default([])
     .refine(events => new Set(events.map(event => event.kind)).size === events.length, 'Duplicate event kinds'),
   /** The WeCom conversation (a group's or a person's chatId) that primary replies go to, over the existing WeCom Source. */
   feedbackChatId: z.string().trim().max(200).default('')
     .transform(value => value.startsWith(`${WECOM}:`) ? value.slice(WECOM.length + 1) : value),
+  /** A generic JSON receiver; each reply is POSTed there as `{"id","text"}`, alongside any WeCom targets below. */
+  feedbackWebhookUrl: z.string().trim().max(2000).default('')
+    .refine(value => value === '' || /^https?:\/\/[^\s]+$/.test(value), 'http:// or https:// URL'),
+  /** Headers the generic webhook's request carries, usually an `Authorization` value. */
+  feedbackWebhookHeaders: z.array(WebhookHeaderSchema).default([]),
   /** Extra WeCom group robot webhooks; each gets a forwarded copy of every reply. */
   feedbackUrls: z.array(FeedbackUrlSchema).default([])
+    .refine(urls => urls.every(target => target.id !== WEBHOOK_TARGET), `The target id ${WEBHOOK_TARGET} is reserved for the outbound webhook`)
     .refine(urls => new Set(urls.map(url => url.id)).size === urls.length, 'Duplicate feedback target ids'),
   timeoutMs: z.number().int().min(1000).max(60_000).default(15_000),
 }).strict()
@@ -62,13 +70,13 @@ export type HttpItem = ReturnType<typeof HttpItemSchema.parse>
 /** The endpoint's page: oldest first, with `next` as the cursor of the following page; omit it or send `null` on the last page. */
 const PageSchema = z.looseObject({ items: z.array(z.unknown()), next: z.string().nullish() })
 type Page = ReturnType<typeof PageSchema.parse>
-const GroupAnswerSchema = z.looseObject({ errcode: z.number().default(0), errmsg: z.string().default('') })
 
-/** The conversation a reply goes to: the configured WeCom chat, or the first feedback target as a fallback. */
+/** The conversation a reply goes to: the configured WeCom chat, then the generic webhook, then the first feedback target. */
 export function feedbackChannel(config: HttpConfig, source = SOURCE): ChannelRef | undefined {
   if (config.feedbackChatId) {
     return { source: WECOM, thread: `${WECOM}:${config.feedbackChatId}`, address: { chatId: config.feedbackChatId } }
   }
+  if (config.feedbackWebhookUrl) return { source, thread: `${source}:${WEBHOOK_TARGET}`, address: { target: WEBHOOK_TARGET } }
   const first = config.feedbackUrls[0]
   return first ? { source, thread: `${source}:${first.id}`, address: { target: first.id } } : undefined
 }
@@ -93,39 +101,33 @@ export function httpTrigger(item: HttpItem, config: HttpConfig, source = SOURCE)
 /** The page cursor an instance advances: the bare key for the default instance, its own key for every other one. */
 export const cursorOf = (instance: string): Key<string> => instance === SOURCE ? KV.http.cursor : KV.http.cursors(instance)
 
-/** Truncates `text` to `max` UTF-8 bytes without splitting a character; used only as a last resort for a Channel's hard limit. */
-function truncateBytes(text: string, max: number): string {
-  if (Buffer.byteLength(text) <= max) return text
-  let kept = ''
-  let used = 0
-  for (const character of text) {
-    const size = Buffer.byteLength(character)
-    if (used + size > max) break
-    kept += character
-    used += size
-  }
-  return kept
-}
 
-/** Refuses text a WeCom group robot can never accept, before the Outbox queues it. */
+/** Refuses text a Channel can never accept, before the Outbox queues it; the group robot's byte limit applies to its targets only. */
 export function checkFeedback(message: OutboundMessage, _config: HttpConfig): void {
   checkedImText(message.text)
+  if (message.channel.address.target === WEBHOOK_TARGET) return
   const bytes = Buffer.byteLength(message.text)
   if (bytes > WECOM_GROUP_MAX_BYTES) {
     throw new Error(`The feedback message is ${bytes} bytes; a WeCom group bot accepts at most ${WECOM_GROUP_MAX_BYTES} bytes. Rewrite it as a shorter update.`)
   }
 }
 
-/** Posts one markdown message to a WeCom group robot; any non-zero `errcode` is retried, because a revoked bot or a wrong URL can be fixed. */
+/** Posts one markdown message to a WeCom group robot, or one JSON message to the generic outbound webhook. */
 export async function sendFeedback(_host: Pick<SourceContext, 'commands'>, message: OutboundMessage, config: HttpConfig): Promise<'sent' | 'gone'> {
+  if (message.channel.address.target === WEBHOOK_TARGET) return sendWebhook(message, config)
   const target = config.feedbackUrls.find(candidate => candidate.id === message.channel.address.target)
   if (!target) return 'gone'
-  const content = truncateBytes(checkedImText(message.text), WECOM_GROUP_MAX_BYTES)
-  const response = await fetch(target.url, { method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ msgtype: 'markdown', markdown: { content } }), signal: AbortSignal.timeout(config.timeoutMs) })
-  if (!response.ok) throw new Error(`The WeCom group bot answered HTTP ${response.status}`)
-  const answer = GroupAnswerSchema.parse(await response.json())
-  if (answer.errcode !== 0) throw new Error(`The WeCom group bot answered ${answer.errcode}: ${answer.errmsg}`)
+  await postWecomGroup(target.url, truncateBytes(checkedImText(message.text), WECOM_GROUP_MAX_BYTES), config.timeoutMs)
+  return 'sent'
+}
+
+/**
+ * Posts one JSON message to the generic webhook. The body names the receipt id, so a receiver deduplicates a retry that
+ * followed a timeout; any non-2xx answer is retried because a fixed receiver or credential can restore delivery.
+ */
+async function sendWebhook(message: OutboundMessage, config: HttpConfig): Promise<'sent' | 'gone'> {
+  if (!config.feedbackWebhookUrl) return 'gone'
+  await postJson(config.feedbackWebhookUrl, config.feedbackWebhookHeaders, { id: message.id, text: message.text }, config.timeoutMs)
   return 'sent'
 }
 
@@ -224,8 +226,8 @@ export const httpKind: SourceKind<HttpConfig> = {
   kind: SOURCE,
   title: { zh: 'HTTP 事件', en: 'HTTP events' },
   description: {
-    zh: '轮询 HTTP 接口，把系统告警或系统收集到的人工反馈转为 Trigger；结果反馈到企业微信会话或群机器人。可以在「来源」设置里添加多个实例，每个实例有各自的地址、游标和准入行。',
-    en: 'Polls an HTTP endpoint for system alerts or human feedback a system collected, and sends replies to a WeCom conversation or group bots. Add more instances in Sources settings; each has its own URL, cursor and admission row.',
+    zh: '轮询 HTTP 接口，把系统告警或系统收集到的人工反馈转为 Trigger；结果反馈到企业微信会话、企业微信群机器人，或一个通用 JSON webhook。可以在「来源」设置里添加多个实例，每个实例有各自的地址、游标和准入行。',
+    en: 'Polls an HTTP endpoint for system alerts or human feedback a system collected, and sends replies to a WeCom conversation, WeCom group bots, or a generic JSON webhook. Add more instances in Sources settings; each has its own URL, cursor and admission row.',
   },
   multi: true,
   schema: HttpConfigSchema,
@@ -250,8 +252,15 @@ export const httpKind: SourceKind<HttpConfig> = {
           { value: 'direct', label: { zh: '直接提交', en: 'Direct' } }, { value: 'mention', label: { zh: '@ 智能体', en: 'Mention' } }],
         label: { zh: '点名方式', en: 'Addressed' } }] },
     { key: 'feedbackChatId', type: 'text', label: { zh: '主出站：企业微信会话 chatId', en: 'Primary outbound: WeCom conversation chatId' },
-      hint: { zh: '结果走现有企业微信 Source 的机器人长连接发到这个会话；在 Threads 页复制 wecom:<chatId> 里的 chatId。留空时用第一条反馈通道作主出站。',
-        en: 'Replies go to this conversation over the existing WeCom Source\'s bot connection; copy the chatId from a wecom:<chatId> Thread key. Empty makes the first feedback target primary.' } },
+      hint: { zh: '结果走现有企业微信 Source 的机器人长连接发到这个会话；在 Threads 页复制 wecom:<chatId> 里的 chatId。留空时用通用 webhook 或第一条反馈通道作主出站。',
+        en: 'Replies go to this conversation over the existing WeCom Source\'s bot connection; copy the chatId from a wecom:<chatId> Thread key. Empty makes the generic webhook or the first feedback target primary.' } },
+    { key: 'feedbackWebhookUrl', type: 'text', label: { zh: '通用出站 webhook（JSON）', en: 'Generic outbound webhook (JSON)' },
+      hint: { zh: '每条结果以 JSON POST 到这里：{"id":"…","text":"…"}，2xx 视为成功；鉴权写在下面的请求头。可与企业微信群机器人同时配置，两者都会收到工单结果。URL 是凭据。',
+        en: 'Each result is POSTed here as JSON {"id":"…","text":"…"}; 2xx means success; authenticate with the headers below. It works alongside the WeCom group bots, and both receive each Ticket result. The URL is a credential.' } },
+    { key: 'feedbackWebhookHeaders', type: 'rows', label: { zh: '出站 webhook 请求头', en: 'Outbound webhook headers' },
+      hint: { zh: '例如 Authorization: Bearer …；值按凭据处理，不会写进日志。', en: 'For example Authorization: Bearer …; values are credentials and never logged.' },
+      columns: [{ key: 'name', type: 'text', label: { zh: '名称', en: 'Name' }, pattern: '[A-Za-z0-9\\-]+' },
+        { key: 'value', type: 'text', label: { zh: '值', en: 'Value' } }] },
     { key: 'feedbackUrls', type: 'rows', label: { zh: '额外的群机器人反馈通道', en: 'Extra group-bot feedback targets' },
       hint: { zh: '每条都是企业微信群机器人的 webhook；每次回复都会自动转发一份。URL 是凭据，按密码管理。',
         en: 'Each is a WeCom group robot webhook; every reply is forwarded to it. The URL is a credential and is handled like a password.' },
@@ -265,11 +274,15 @@ export const httpKind: SourceKind<HttpConfig> = {
     ? { listened: true, observed: true, row: 'default' }
     : { listened: false, reason: 'kind_not_listed' },
   channel: {
-    allowed: (address, config) => config.feedbackUrls.some(target => target.id === address.target),
+    allowed: (address, config) => address.target === WEBHOOK_TARGET
+      ? Boolean(config.feedbackWebhookUrl)
+      : config.feedbackUrls.some(target => target.id === address.target),
     check: checkFeedback,
     send: sendFeedback,
-    link: address => ({ url: '', label: { zh: `HTTP 反馈${address.target ? ` · ${address.target}` : ''}`,
-      en: `HTTP feedback${address.target ? ` · ${address.target}` : ''}` } }),
+    link: address => address.target === WEBHOOK_TARGET
+      ? { url: '', label: { zh: 'HTTP 出站 webhook', en: 'HTTP outbound webhook' } }
+      : { url: '', label: { zh: `HTTP 反馈${address.target ? ` · ${address.target}` : ''}`,
+        en: `HTTP feedback${address.target ? ` · ${address.target}` : ''}` } },
   },
   policy: {
     unnamed: { person: { zh: 'HTTP 提交人', en: 'HTTP submitter' }, bot: { zh: 'HTTP 系统', en: 'HTTP system' } },

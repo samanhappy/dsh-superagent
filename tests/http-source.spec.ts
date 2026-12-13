@@ -50,6 +50,15 @@ describe('HTTP Trigger translation', () => {
     expect(feedbackChannel(config(url))).toEqual({ source: 'http', thread: 'http:ops', address: { target: 'ops' } })
     expect(feedbackChannel(config({ feedbackChatId: '', feedbackUrls: [] }))).toBeUndefined()
   })
+  it('uses the generic webhook before the group bots, but after a WeCom conversation', () => {
+    const webhook = config({ feedbackChatId: '', feedbackWebhookUrl: 'https://example.com/out',
+      feedbackUrls: [{ id: 'ops', url: 'https://example.com/hook' }] })
+    expect(feedbackChannel(webhook)).toEqual({ source: 'http', thread: 'http:webhook', address: { target: 'webhook' } })
+    expect(feedbackChannel(config({ feedbackWebhookUrl: 'https://example.com/out' })))
+      .toEqual({ source: 'wecom', thread: 'wecom:wr_team', address: { chatId: 'wr_team' } })
+    const trigger = httpTrigger(item({ kind: 'feedback', actor: 'ou_alice', text: 'please fix the report' }), webhook)
+    expect(trigger.channel).toEqual({ source: 'http', thread: 'http:webhook', address: { target: 'webhook' } })
+  })
   it('records an undeclared kind as filtered instead of dropping it', () => {
     const trigger = httpTrigger(item({ kind: 'unlisted' }), config())
     const scope = httpKind.scope!(trigger, config())
@@ -127,6 +136,38 @@ describe('WeCom group-bot feedback', () => {
       text: 'done', kind: 'reply' }
     await expect(sources.send(message, {} as Commands)).resolves.toBe('sent')
     expect(String(fetchMock.mock.calls[0]![0])).toBe('https://example.com/hook')
+  })
+})
+
+describe('Generic outbound webhook', () => {
+  const message: OutboundMessage = { id: 'm1', channel: { source: 'http', thread: 'http:webhook', address: { target: 'webhook' } },
+    text: 'done', kind: 'reply' }
+  it('posts the receipt id and text as JSON with the configured headers', async () => {
+    const feedback = config({ feedbackChatId: '', feedbackWebhookUrl: 'https://example.com/out',
+      feedbackWebhookHeaders: [{ name: 'Authorization', value: 'Bearer secret' }] })
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(sendFeedback({} as never, message, feedback)).resolves.toBe('sent')
+    const [url, init] = fetchMock.mock.calls[0]!
+    expect(String(url)).toBe('https://example.com/out')
+    expect(init).toMatchObject({ method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer secret' } })
+    expect(JSON.parse(String(init!.body))).toEqual({ id: 'm1', text: 'done' })
+  })
+  it('retries a non-2xx answer, and drops a target whose URL was cleared', async () => {
+    const feedback = config({ feedbackChatId: '', feedbackWebhookUrl: 'https://example.com/out' })
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, _init: RequestInit) => new Response('no', { status: 503 })))
+    await expect(sendFeedback({} as never, message, feedback)).rejects.toThrow('HTTP 503')
+    await expect(sendFeedback({} as never, message, config({ feedbackChatId: '', feedbackWebhookUrl: '' }))).resolves.toBe('gone')
+  })
+  it('keeps the group robot byte limit off the webhook, while the IM word limit still applies', () => {
+    const webhook = (text: string): OutboundMessage => ({ ...message, text })
+    expect(() => checkFeedback(webhook('a'.repeat(4097)), config())).not.toThrow()
+    expect(() => checkFeedback(webhook(Array.from({ length: 101 }, (_, index) => `w${index}`).join(' ')), config())).toThrow()
+  })
+  it('allows and labels the webhook Channel only while it has a URL', () => {
+    expect(httpKind.channel!.allowed!({ target: 'webhook' }, config({ feedbackWebhookUrl: '' }))).toBe(false)
+    expect(httpKind.channel!.allowed!({ target: 'webhook' }, config({ feedbackWebhookUrl: 'https://example.com/out' }))).toBe(true)
+    expect(httpKind.channel!.link({ target: 'webhook' }, {})).toEqual({ url: '', label: { zh: 'HTTP 出站 webhook', en: 'HTTP outbound webhook' } })
   })
 })
 
@@ -246,9 +287,12 @@ describe('HTTP kind and Policy', () => {
   })
   it('is a kind the plugin can register', () => {
     expect(httpKind.kind).toBe('http')
-    expect(httpKind.schema.parse({})).toMatchObject({ url: '', method: 'GET', intervalSeconds: 60, feedbackUrls: [] })
+    expect(httpKind.schema.parse({})).toMatchObject({ url: '', method: 'GET', intervalSeconds: 60, feedbackWebhookUrl: '',
+      feedbackWebhookHeaders: [], feedbackUrls: [] })
     expect(HttpConfigSchema.parse({ feedbackChatId: 'wecom:wr_team' }).feedbackChatId).toBe('wr_team')
+    expect(() => HttpConfigSchema.parse({ feedbackWebhookUrl: 'ftp://example.com/out' })).toThrow()
     expect(() => HttpConfigSchema.parse({ feedbackUrls: [{ id: 'ops', url: 'not-a-url' }] })).toThrow()
     expect(() => HttpConfigSchema.parse({ feedbackUrls: [{ id: 'ops', url: 'http://example.com/hook' }] })).toThrow()
+    expect(() => HttpConfigSchema.parse({ feedbackUrls: [{ id: 'webhook', url: 'https://example.com/hook' }] })).toThrow()
   })
 })

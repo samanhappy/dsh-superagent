@@ -2,8 +2,9 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TICKET_STATES } from '../src/app/cards.ts'
 import { builtInBase, builtInParts, defaultPrompts } from '../src/app/prompts.ts'
-import { UserError } from '../src/core/index.ts'
+import { UserError, key } from '../src/core/index.ts'
 import { KV } from '../src/kv.ts'
+import { wecomKind } from '../src/sources/wecom.ts'
 import { RESOURCES } from '../src/app/resources.ts'
 import { CliError, Commands } from '../src/infra/commands.ts'
 import { IM_WORDS, NOTE_WORDS } from '../src/infra/text.ts'
@@ -45,8 +46,8 @@ it('reads the lists, a ticket, a decision, the settings, the prompts and the mod
   const skills = { built_in: ['dsh-superagent-feishu', 'dsh-superagent-github'], team: [] }
   expect(await read('prompts')).toMatchObject({ revision: 0, read: 'prompts/0', skills, items: [expect.objectContaining({ revision: 0 })], next_offset: null })
   const models = [{ id: 'm1', name: 'One' }, { id: 'm2', name: 'Two' }]
-  const catalog = { default: { provider: 'p', model: 'm1' }, groups: [{ id: 'p', name: 'Provider', models }], failures: [] }
-  Object.assign(h.controller, { modelCatalog: vi.fn(async () => catalog) })
+  h.llm.listProviders.mockReturnValue([{ id: 'p', name: 'Provider' }])
+  h.llm.listModels.mockResolvedValue(models)
   expect(await read('models')).toMatchObject({ providers: [{ id: 'p', count: 2, read: 'models/p' }], roles: expect.any(Object) })
   expect(await read('models/p', { limit: 1 })).toEqual({ items: [models[0]], next_offset: 1 })
   await expect(read('ticket')).rejects.toThrow('Unknown context resource')
@@ -352,11 +353,26 @@ it('reads a ticket with the ids it is tied to, its reports by assignment, and it
   expect(await read(`ticket/${ticket.id}/input/text:long`)).toMatchObject({ text: page.text })
   expect(await read(`ticket/${ticket.id}/inputs`, { offset: 20 })).toMatchObject({ items: expect.objectContaining({ length: 4 }), next_offset: null })
   expect(await read(details.assignments.items[0]!.report.read)).toMatchObject({ text: report(7).summary.slice(0, 4000) })
-  vi.mocked(h.controller.inspect).mockResolvedValueOnce({ events: [{ type: 'assistant/message', data: { message: { role: 'assistant',
-    content: [{ type: 'text', text: `I fixed the margin. ${'Details. '.repeat(20)}` }] } } }] } as never)
+  vi.mocked(h.controller.events).mockResolvedValueOnce({ records: [{ type: 'event', event: { type: 'assistant/message', data: { message: { role: 'assistant',
+    content: [{ type: 'text', text: `I fixed the margin. ${'Details. '.repeat(20)}` }] } } } }], hasMore: false, cursor: 0 } as never)
   const transcript = JSON.parse((await read(`ticket/${ticket.id}/transcript`) as { text: string }).text) as { preview: string; read: string }
   expect(transcript).toMatchObject({ preview: expect.stringMatching(/^I fixed the margin\./), read: `ticket/${ticket.id}/message/0` })
   expect(transcript.preview.length).toBeLessThanOrEqual(80)
+})
+
+it('reads a worker\'s transcript across the Session history pages, newest first', async () => {
+  const { ticket } = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
+  const record = (text: string, seq: number) => ({ type: 'event', event: { type: 'assistant/message', seq, data: { message: { role: 'assistant',
+    content: [{ type: 'text', text }] } } } })
+  vi.mocked(h.controller.events)
+    .mockResolvedValueOnce({ records: [record('Newer.', 2)], hasMore: true, cursor: 2 })
+    .mockResolvedValueOnce({ records: [record('Older.', 1)], hasMore: false, cursor: 1 })
+  const lines = ((await read(`ticket/${ticket.id}/transcript`) as { text: string }).text).split('\n').map(line => JSON.parse(line) as { preview: string; read: string })
+  // DSH answers with the newest page first; the older one is asked for by the sequence number the newest page's oldest record carries.
+  expect(h.controller.events.mock.calls.map(([request]) => request)).toEqual([{ address: { kind: 'session', sessionId: `worker-${ticket.id}` } },
+    { address: { kind: 'session', sessionId: `worker-${ticket.id}` }, beforeSeq: 2 }])
+  expect(lines).toEqual([{ type: 'assistant/message', preview: 'Newer.', chars: expect.any(Number), read: `ticket/${ticket.id}/message/1` },
+    { type: 'assistant/message', preview: 'Older.', chars: expect.any(Number), read: `ticket/${ticket.id}/message/0` }])
 })
 
 it('reads a trigger once with the message it replies to and the messages around it on its thread, without the CI runs', async () => {
@@ -508,4 +524,52 @@ it('gives a worker the other messages of the request its ticket was accepted fro
   const page = await h.runTool(`worker-${ticket.id}`, 'orchestrator_read', { resource: `ticket/${ticket.id}` })
   expect(page).toMatchObject({ batch: [{ trigger_id: other, read: `trigger/${other}` }] })
   expect(await h.runTool(`worker-${ticket.id}`, 'orchestrator_read', { resource: `trigger/${other}` })).toMatchObject({ trigger_id: other })
+})
+
+
+const saveDreaming = async (dreaming: Record<string, unknown>) => {
+  const settings = h.runtime.store.settings()
+  await h.runtime.settings.save('eval', { ...settings.eval, dreaming: { ...settings.eval.dreaming, ...dreaming } },
+    h.runtime.store.blockRevision('eval'), 'panel')
+}
+
+it('queues the dreaming summary to the JSON webhook, every WeCom group robot, and a chat', async () => {
+  expect(h.runtime.reportDreaming('Reviewed 2 tickets.')).toEqual({ queued: [] })
+  await saveDreaming({ webhookUrl: 'https://example.com/out',
+    webhookHeaders: [{ name: 'Authorization', value: 'Bearer secret' }], wecomGroupUrls: ['https://example.com/wecom'],
+    wecomChatId: 'wecom:wrOBB' })
+  h.runtime.store.set(KV.dreaming.lastRun, '2026-11-25T03:00:00.000Z')
+  const fetchMock = vi.fn(async (url: string, _init: RequestInit) => String(url).endsWith('/wecom')
+    ? new Response(JSON.stringify({ errcode: 0 }), { status: 200, headers: { 'content-type': 'application/json' } })
+    : new Response(null, { status: 204 }))
+  vi.stubGlobal('fetch', fetchMock)
+  h.runtime.sources.register(wecomKind)
+  const chat = vi.spyOn(h.runtime.outbox, 'send').mockImplementation(() => {})
+  expect(h.runtime.reportDreaming('Reviewed 2 tickets; saved one lesson.')).toEqual({ queued: ['webhook', 'wecom-1', 'wecom'] })
+  await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+  const json = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/out'))!
+  expect(JSON.parse(String(json[1]!.body))).toEqual(
+    { id: key('dreaming-report', '2026-11-25T03:00:00.000Z', 'webhook'), text: 'Reviewed 2 tickets; saved one lesson.' })
+  expect(json[1]!.headers).toMatchObject({ 'content-type': 'application/json', authorization: 'Bearer secret' })
+  const wecom = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/wecom'))!
+  expect(JSON.parse(String(wecom[1]!.body))).toEqual({ msgtype: 'markdown',
+    markdown: { content: 'Reviewed 2 tickets; saved one lesson.' } })
+  expect(chat).toHaveBeenCalledWith({ id: key('dreaming-report', '2026-11-25T03:00:00.000Z', 'wecom'),
+    channel: { source: 'wecom', thread: 'wecom:wrOBB', address: { chatId: 'wrOBB' } },
+    text: 'Reviewed 2 tickets; saved one lesson.', kind: 'notice' })
+})
+
+it('publishes the dreaming review\'s closing message to the configured targets', async () => {
+  await saveDreaming({ enabled: true, webhookUrl: 'https://example.com/out' })
+  const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(null, { status: 204 }))
+  vi.stubGlobal('fetch', fetchMock)
+  await h.runtime.dreaming.check()
+  // The relay is delivered as a user message; the review's closing assistant message ends its turn.
+  await vi.waitFor(() => expect(h.deliveries.mock.calls.some(([call]) => call.sessionId === h.runtime.masterId)).toBe(true))
+  const session = (h.agents.get(h.runtime.masterId) as unknown as { session: object }).session
+  h.ctx.emit('session/event', session as never, { type: 'assistant/message',
+    data: { message: { content: [{ type: 'text', text: 'Reviewed 2 tickets; saved one lesson.' }] } } } as never)
+  h.ctx.emit('session/event', session as never, { type: 'turn/end', data: { turn: 1 } } as never)
+  await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+  expect(JSON.parse(String(fetchMock.mock.calls[0]![1]!.body)).text).toBe('Reviewed 2 tickets; saved one lesson.')
 })

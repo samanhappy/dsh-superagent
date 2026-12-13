@@ -21,6 +21,8 @@ export interface EffectPayloads {
   notice: { value: Record<string, unknown>; summary: string }
   /** Send a message for a Channel through its Source; the key is the message ID, whose receipt the Outbox keeps. */
   reply: Record<string, never>
+  /** POST a deployment-level message that belongs to no Source, such as a dreaming summary; the key is its idempotency id. */
+  webhook: { format: 'json' | 'wecom'; url: string; text: string; headers?: { name: string; value: string }[] }
 }
 export type EffectKind = keyof EffectPayloads
 interface Handler<K extends EffectKind> {
@@ -66,9 +68,9 @@ export class Effects {
   }
   handle<K extends EffectKind>(kind: K, run: Handler<K>['run'], options: Options<K> = {}): void {
     if (this.handlers.has(kind)) throw new Error(`The ${kind} effects already have a handler`)
-    this.health.set(kind, this.board.claim(kind))
     const { limit = () => 1, retry = [2000, 60_000], ordered = false, quiet = false } = options
     this.handlers.set(kind, { run, limit: ordered ? () => Math.min(1, limit()) : limit, retry, ordered, quiet } as unknown as Handler<never>)
+    this.health.set(kind, this.board.claim(kind))
     this.report(kind)
     this.kick()
   }

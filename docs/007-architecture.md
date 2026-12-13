@@ -38,7 +38,7 @@ Shutdown cancels turns, waits for passes, effects and agents, restores the proce
 | --- | --- | --- |
 | Setup | `src/app/setup.ts` | Resolves the repository and the accounts by probing their CLIs the way worker shells run them, writes and applies the workers' environment and command shims, and keeps the setup problems; Settings checks a changed account through it, and restarts through it, which runs setup again |
 | Passes | `src/app/passes.ts` | One pass at a time, every two seconds and whenever a command asks: the due effects, then `Engine.evaluateDue`; a Source's Trigger reaches the Engine through it |
-| Dreaming | `src/app/dreaming.ts` | On a one-minute timer, when Eval settings enable it, the process is configured and no Ticket is open: queues the idle retrospective relay to the main Session once per configured interval, recording the run so a restart does not repeat it |
+| Dreaming | `src/app/dreaming.ts` | On a one-minute timer, when Eval settings enable it, the process is configured and no Ticket is open: queues the idle retrospective relay to the main Session once per configured interval, recording the run so a restart does not repeat it, and publishes the turn's closing message to the configured summary webhook, WeCom group robots and WeCom conversation |
 | Outbox | `src/app/outbox.ts` | The Engine's `Outbox` port, and the only writer of the receipts: `send` refuses a reply its Channel cannot accept as written, keeps a message's receipt and queues its `reply` effect in one transaction, and the effect's handler sends it through `SourceRegistry.send`; a message waits while its Source is off, and is dropped when the conversation is gone, not listened to, or can never accept it as written |
 | Notices | `src/app/notices.ts` | Converts domain events and worker activity into main-Session messages. `eventNotice` handles domain notices; `reportRelay` forwards questions immediately, keeps ordinary progress on its Ticket, and relays other reports; `followupRelay` names the Tickets that own a human follow-up. Relays arriving during a turn are delivered together at its next step through the DeepSeek Harness inbox |
 
@@ -178,6 +178,7 @@ Failures retry with exponential backoff. Throwing `Later` defers work without co
 | `relay` | Sessions | Steers a worker's report or question, or a person's follow-up, into the main Session's turn | 1, in queue order | 2 s doubling to 60 s |
 | `notice` | Sessions | Injects a notice into the main Session without waking it | 1, in queue order | 2 s doubling to 60 s |
 | `reply` | Outbox | Sends a message for a Channel through its Source, after the earlier messages of its Ticket to its conversation that have not failed three times; withdrawing the message cancels it | 1, none while paused | 5 s doubling to 300 s; one whose Source is off, or behind an earlier message, tries again after 5 s |
+| `webhook` | Runtime | POSTs a dreaming summary to the configured summary webhook or a WeCom group robot | 1 | 2 s doubling to 60 s |
 
 Each kind has a health entry under its name. It reports an error once one of its effects failed three times in a row, except `delivery`, whose failures show on their Ticket instead. Relays keep their order, and so do notices; a failed one holds back the later ones of its kind.
 
@@ -284,7 +285,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 - MasterAssessor reads repository files with `readRepositoryPath`.
 - Sessions and Prompts register built-in skills only for GitHub, GitLab, Feishu and PingCode. Migration converts their schema-10 records.
 - Setup probes only GitHub, GitLab, Feishu and PingCode account fields (`SETUP_FIELDS`); the WeCom and WeChat fields are read there without a probe, so their credentials are known only once the Source connects. Only Feishu, GitLab and PingCode Sources receive account setup problems through `SourceContext.problem`.
-- The HTTP Source names the WeCom Source for its primary replies (`source: 'wecom'`, the `chatId` of a `wecom:<chatId>` Thread), so that delivery depends on the WeCom plugin; its extra targets use its own Channel. A kind marked `multi` may run several instances: an instance ID starts with `<kind>-` and is otherwise opaque, and the registry resolves it to its kind, so `settings.sources`, `policy.sources`, Triggers, Threads and receipts are all keyed by the instance ID. Each instance has its own page cursor and its own health entry, named by the instance ID; the default instance keeps its kind's declared entries. Plain `http` remains the default instance, so existing settings and Threads need no migration.
+- The HTTP Source names the WeCom Source for its primary replies (`source: 'wecom'`, the `chatId` of a `wecom:<chatId>` Thread), so that delivery depends on the WeCom plugin; its generic JSON webhook and group-bot targets use its own Channel, and the webhook is the primary fallback after the WeCom conversation and before the first group bot. A kind marked `multi` may run several instances: an instance ID starts with `<kind>-` and is otherwise opaque, and the registry resolves it to its kind, so `settings.sources`, `policy.sources`, Triggers, Threads and receipts are all keyed by the instance ID. Each instance has its own page cursor and its own health entry, named by the instance ID; the default instance keeps its kind's declared entries. Plain `http` remains the default instance, so existing settings and Threads need no migration.
 
 
 ## Modules
@@ -317,9 +318,9 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/runtime.ts` | The Runtime, the composition root, with its start and stop |
 | `src/app/setup.ts` | Setup, and `setupChanged`, whether a save changes a field setup reads |
 | `src/app/passes.ts` | Passes, the pass scheduler |
-| `src/app/dreaming.ts` | Dreaming, the idle retrospective timer and its relay text |
+| `src/app/dreaming.ts` | Dreaming: the idle retrospective timer, its relay text, and the closing-message capture it publishes |
 | `src/app/outbox.ts` | The Outbox: the Engine's `Outbox` port, the receipts and the `reply` effects that send them |
-| `src/app/forward.ts` | `ForwardingOutbox`: the Outbox decorator that queues one copy of a Ticket reply per extra feedback target of its origin Source |
+| `src/app/forward.ts` | `ForwardingOutbox`: the Outbox decorator that queues one copy of a Ticket reply per extra feedback target of its origin Source, the generic webhook and the group bots alike |
 | `src/app/notices.ts` | The main Session's notices and relays: `eventNotice`, `reportRelay`, `resultRelay` and `followupRelay` |
 | `src/app/store.ts` | The Store, and `Receipt`, a message of the outbox |
 | `src/app/store-read.ts` | `storeReads`: the Store's read queries for the views, the tools and the Sources' polls, which never write |
@@ -336,6 +337,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/delivery.ts` | `AgentDelivery`: delivers a message to a DeepSeek Harness agent once per request id, also across a restored Session |
 | `src/app/retry-health.ts` | `RetryHealth`: which Sessions wait on a model budget retry, for the `models` health entry |
 | `src/app/role-models.ts` | Resolves the Eval and Executor models, and seeds a new Session with its role's model |
+| `src/app/models.ts` | `buildModelCatalog`: the provider-grouped model catalog with the DSH default, which DSH 0.3 no longer serves |
 | `src/app/assessment.ts` | The MasterAssessor, the assessment schema and the window `orchestrator_eval` answers |
 | `src/app/execution-environment.ts` | The execution environment: its variables, a Ticket's values, the directory root and the lines of the prompt section, which `src/app/prompts.ts` fills into its template |
 | `src/app/source-context.ts` | `sourceContextOf`: each Source kind's `SourceContext` |
@@ -360,12 +362,13 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/infra/environment.ts` | The agent's process environment: command shims, the git shim that hands the operator's own configuration back to every shell outside an Executor Session, the git configuration and credential helper, `runAsWorker`, and the checks of the environment and of a Ticket's directory |
 | `src/infra/paths.ts` | The package's root, where packaged files are |
 | `src/infra/text.ts` | Word counts and the chat message limit, `fill` and `sameName` |
+| `src/infra/webhook.ts` | The outbound senders shared by the HTTP Source and the dreaming summary: a generic JSON webhook, a WeCom group robot, and byte truncation |
 | `src/infra/health.ts` | The `HealthBoard`, every part's health entry, each claimed by its one writer |
 | `src/sources/kind.ts` | The `SourceKind` protocol |
 | `src/sources/registry.ts` | `SourceRegistry` |
 | `src/sources/host.ts` | `SourceHost`, `SourceContext`, `Health`, `health` and the fixed health texts |
 | `src/sources/poll.ts` | What GitHub, GitLab, Feishu and PingCode polling share: `POLL_HORIZON_MS`, `polled`, `cursorAt`, and `pollThreads`, which keeps a failure on its Thread as `pollError` |
-| `src/sources/http.ts` | The HTTP kind and plugin entry, exported as `./http-watch`: one kind that the panel may instantiate several times (`multi`), with a poll round of an endpoint's items, the primary WeCom Channel, the extra group-bot Channels, its Policy part, and a loop that polls every instance on its own interval with its own cursor and health entry |
+| `src/sources/http.ts` | The HTTP kind and plugin entry, exported as `./http-watch`: one kind that the panel may instantiate several times (`multi`), with a poll round of an endpoint's items, the primary WeCom Channel, the generic JSON webhook and extra group-bot Channels, its Policy part, and a loop that polls every instance on its own interval with its own cursor and health entry |
 | `src/sources/github.ts` | The GitHub kind and plugin entry, exported as `./github-watch`: a poll round of notifications, the pull requests of open Tickets with their CI, and subscribed Threads |
 | `src/sources/github-trigger.ts` | GitHub comments, reviews, Issue bodies and CI changes as Triggers, and GitHub addresses |
 | `src/sources/github-pull.ts` | The pull request rules: which pull requests a Ticket follows (`claimPull`, `observePull`), the closes it reports to the Engine, and `pullEndNotices`, the chat notice of a Ticket that ended merged or closed |
@@ -432,7 +435,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/policy.spec.ts` | Source scope, the gate, the admission table, Mandate revalidation, the Policy version, settings migrations and assessment outcomes |
 | `tests/registry.spec.ts` | `SourceRegistry`: instances, validation, Policy parts, Channels and Thread context |
 | `tests/sources.spec.ts` | The Feishu and GitHub Sources on a `SourceContext`: translation, polls and read positions, the pull request rules, health |
-| `tests/http-source.spec.ts` | The HTTP Source: Trigger translation, the primary and extra Channels, cursors, the group-bot limit, the Policy part and the loop's health |
+| `tests/http-source.spec.ts` | The HTTP Source: Trigger translation, the primary and extra Channels including the generic webhook, cursors, the group-bot limit, the Policy part and the loop's health |
 | `tests/gitlab.spec.ts` | The GitLab Source on a `SourceContext`: Trigger translation, project polling and cursors, note reads, replies and resources |
 | `tests/pingcode.spec.ts` | The PingCode Source on a `SourceContext`: Trigger translation, project polling and cursors, comment reads, replies and resources |
 | `tests/commands.spec.ts` | CLI calls as the deployment's accounts, the Channels' answers, and repository- and project-scoped API calls |
@@ -448,17 +451,18 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/bundle-patch.spec.ts` | The bundle's patch, read as DeepSeek Harness reads it, and the agent preset of Executor Sessions it defines |
 | `tests/effects.spec.ts` | The effect queue: coalescing, limits, retries with backoff, health and shutdown |
 | `tests/passes.spec.ts` | Passes: one at a time, the ones asked for during a pass run as one after it, and the runtime health a failed pass reports |
-| `tests/dreaming.spec.ts` | Dreaming: the interval, the idle condition, one relay per run, and the persisted lesson/MR rules of its prompt |
+| `tests/dreaming.spec.ts` | Dreaming: the interval, the idle condition, one relay per run, the closing message it publishes, its webhook, group-robot and conversation settings, and the persisted lesson/MR rules |
 | `tests/outbox.spec.ts` | The Outbox on a running Runtime: messages wait while processing is paused or their Source is not installed |
-| `tests/forward.spec.ts` | `ForwardingOutbox`: one copy per extra target, pre-checking before the primary, the messages it leaves alone, and withdrawal |
+| `tests/forward.spec.ts` | `ForwardingOutbox`: one copy per extra target including the generic webhook, pre-checking before the primary, the messages it leaves alone, and withdrawal |
 | `tests/cache.spec.ts` | `TextCache` |
 | `tests/queue.spec.ts` | The Runtime's work through the effect queue, and what earlier versions stored |
 | `tests/followups.spec.ts` | A person's follow-up on a Ticket's Thread: its notice to the main Session, the tools that act on it, what a burst costs; a worker's hand-back and context follow, and the main Session's note |
 | `tests/health.spec.ts` | One health entry per part, each cleared by its own next success |
 | `tests/delivery.spec.ts` | `AgentDelivery` |
 | `tests/retry-health.spec.ts`, `tests/role-models.spec.ts` | Model budget retries, and the models of the two roles |
+| `tests/models.spec.ts` | The model catalog: each provider's models and reasoning efforts, the DSH default, and an isolated provider failure |
 | `tests/runtime.spec.ts` | The whole application on a simulated DeepSeek Harness host, through tools and HTTP |
-| `tests/tools.spec.ts` | The Sessions' tools: what `orchestrator_read` reads for each role, and the shapes and checks of the other main Session tools |
+| `tests/tools.spec.ts` | The Sessions' tools: what `orchestrator_read` reads for each role, the shapes and checks of the other main Session tools, and the dreaming summary's targets |
 | `tests/runtime-concurrency.spec.ts` | Work that overlaps: Triggers during a pass, Tickets that change during deliveries and launches |
 | `tests/http.spec.ts` | The same-origin and loopback checks, the status of each kind of failure, the body limit, path parameters and queries |
 | `tests/settings.spec.ts` | Settings saves that race a model or account check, a Policy sync that a save outran, and the refusals of the pause, a sync and a block |

@@ -14,7 +14,7 @@ Work on `main` and open pull requests against `main`. A `custom` branch also exi
 
 - Say what changed, why, and what you ran. `pnpm check` must pass; if a part cannot run in your environment, say which part you did run.
 - If the change depends on an upstream change that is not merged here yet, say so and link it.
-- Compatibility is not promised. DSH is pinned to `^0.2.1-alpha.2` across the peer and dev dependencies, so treat a DSH upgrade as a migration: back up `stateDir` first ([006 Deployment](../006-deployment.md)) and expect the state schema to move with the code.
+- Compatibility is not promised. DSH is pinned to `^0.3.0-rc.1` across the peer and dev dependencies, so treat a DSH upgrade as a migration: back up `stateDir` first ([006 Deployment](../006-deployment.md)) and expect the state schema to move with the code.
 
 ## Security
 

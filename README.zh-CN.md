@@ -32,7 +32,7 @@ dsh-superagent 是一个面向团队所关注仓库的主动式编码 agent，�
 相对上游，具体做了这些：
 
 - **一次安装，拿到全部 Source。** 每个 Source 都是 [cordis.patch.yml](cordis.patch.yml) 中独立的一行插件，并在 `package.json` 中各有自己的 `*-watch` 入口，因此一条 `dsh plugin add "link:$PWD"` 就能装好整个 bundle。profile 可以通过禁用对应行来去掉某个 Source；装了但还没配置的 Source 会保持暂停，并说明在等什么。
-- **比上游更多的 Source。** GitLab（通过 `glab`：实例地址、项目、轮询，以及 issue、merge request、评论的 observe 开关）；PingCode（通过本地 PingCode 技能及其 user token：项目可按 ID、identifier 或名称解析，回复以工作项评论发出）；企业微信（智能机器人，每个 bot 一条长连接：退避重连、markdown 回复、会话窗口上下文，以及被其他客户端抢占连接时的明确报错）；微信（通过 iLink，面板扫码登录，长轮询接收私聊，在同一会话中回复）；HTTP（轮询一个或多个接口，把系统告警或系统收集到的人工反馈转成 Trigger；可在面板里添加实例，每个实例有各自的地址、凭据、游标和准入行，结果回到企业微信会话，并可转发到多个群机器人 webhook）。GitLab、PingCode 和企业微信自带供 worker 使用的 Skill；这些新增 Source 都附带面板设置、文档与测试，带账号的还附带 setup 校验。
+- **比上游更多的 Source。** GitLab（通过 `glab`：实例地址、项目、轮询，以及 issue、merge request、评论的 observe 开关）；PingCode（通过本地 PingCode 技能及其 user token：项目可按 ID、identifier 或名称解析，回复以工作项评论发出）；企业微信（智能机器人，每个 bot 一条长连接：退避重连、markdown 回复、会话窗口上下文，以及被其他客户端抢占连接时的明确报错）；微信（通过 iLink，面板扫码登录，长轮询接收私聊，在同一会话中回复）；HTTP（轮询一个或多个接口，把系统告警或系统收集到的人工反馈转成 Trigger；可在面板里添加实例，每个实例有各自的地址、凭据、游标和准入行，结果回到企业微信会话、通用 JSON webhook 或多个群机器人 webhook）。GitLab、PingCode 和企业微信自带供 worker 使用的 Skill；这些新增 Source 都附带面板设置、文档与测试，带账号的还附带 setup 校验。
 - **面向日常运维，而不只是演示。** Setup 会逐个校验已配置的 Source（仓库与 push 权限、GitLab 角色与各项目凭据、PingCode token 与项目、企业微信凭据、微信 token），单个 Source 失败只停用它自己；Source 会上报健康状态并退避重试，而不是持续打满；保存卡片在需要时重启服务；面板中英双语，每个配置项都在原地有说明。
 - **核心持续演进时的回归网。** 约 1300 个测试，另有一致性测试保证模块表、测试表与所有本地链接不失效，并在 [CI](.github/workflows/ci.yml) 中对每次 push 和 PR 运行。
 
@@ -41,7 +41,7 @@ dsh-superagent 是一个面向团队所关注仓库的主动式编码 agent，�
 本 fork 跟踪的是一个公开的研究原型，因此请把兼容性当作持续变化的对象，而不是承诺：
 
 - **上游可能继续演进。** 如果 `deepseek-ai/dsh-superagent-prototype` 持续迭代，它的新提交会改到本 fork 扩展的同一批文件——`cordis.patch.yml`、preset 行、prompt 段落、面板、`package.json` 的 exports、`docs/`、`tests/`。rebase 到这些改动上会产生冲突，而 prompt 或 preset 代码的冲突可能在不报错的情况下改变 agent 行为。
-- **DeepSeek Harness 仍是 alpha，且版本锁定。** peer 依赖要求 `^0.2.1-alpha.2`，dev 依赖锁定在该版本。发布出去的 bundle 也对 `0.2.2-rc.1` 桌面版做过冒烟验证（安装、启动、面板渲染）；除此之外，每个新的 DSH 版本都应视为未验证，直到测过为止。新的 DSH 版本可能改变这些 Source 调用的服务以及 bundle patch 格式；移植这些改动只能手工完成，在完成之前本 fork 会落后于上游。
+- **DeepSeek Harness 仍是 alpha，且版本锁定。** peer 依赖要求 `^0.3.0-rc.1`，dev 依赖锁定在 `0.3.0-rc.1`。移植到 `0.3.0-rc.1` 已通过 `pnpm check`；在该版本上的桌面冒烟验证（安装、启动、面板渲染）尚待执行，除此之外，每个新的 DSH 版本都应视为未验证，直到测过为止。新的 DSH 版本可能改变这些 Source 调用的服务以及 bundle patch 格式；移植这些改动只能手工完成，在完成之前本 fork 会落后于上游。
 - **硬分叉是双向漂移。** 上游的缺陷修复与安全修复不会自动到达这里；本 fork 的改进（尤其是新增的四个 Source）也基本不会被上游团队合并。两者不保证持续兼容。
 - **不承诺线缆级兼容。** Source 的配置与状态数据库属于本 fork；数据库 schema 随代码演进，被新版本迁移过的状态目录无法被旧版本打开。升级前请按 [docs/006-deployment.md](docs/006-deployment.md) 的说明备份 `stateDir`。
 

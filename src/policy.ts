@@ -80,10 +80,22 @@ export const PolicyConfigSchema = z.object({
   rules: z.array(RuleSchema).refine(rules => new Set(rules.map(rule => rule.id)).size === rules.length, 'Duplicate rule IDs').default(DEFAULT_RULES),
   sources: z.record(z.string().regex(/^[a-z][a-z0-9-]*$/), SourcePolicySchema).default({}),
 }).strict()
-/** Idle retrospective settings: whether the agent reviews its own recent work on a timer, and how often. */
+/** One header an outbound webhook's request carries, such as an `Authorization` value. */
+export const WebhookHeaderSchema = z.object({ name: z.string().regex(/^[A-Za-z0-9-]+$/), value: z.string().max(4000) }).strict()
+const HttpUrlSchema = z.string().trim().max(2000).refine(value => value === '' || /^https?:\/\/[^\s]+$/.test(value), 'http:// or https:// URL')
+/** Idle retrospective settings: whether the agent reviews its own recent work on a timer, how often, and where its summary goes. */
 export const DreamingConfigSchema = z.object({
   enabled: z.boolean().default(false),
   intervalHours: z.number().int().min(1).max(168).default(24),
+  /** A generic JSON receiver for each review's closing summary, POSTed as `{"id","text"}`. */
+  webhookUrl: HttpUrlSchema.default(''),
+  webhookHeaders: z.array(WebhookHeaderSchema).default([]),
+  /** WeCom group robots that also receive each summary as markdown. */
+  wecomGroupUrls: z.array(z.string().trim().max(2000).refine(value => /^https?:\/\/[^\s]+$/.test(value), 'http:// or https:// URL'))
+    .default([]),
+  /** A WeCom conversation (chatId) that receives each summary over the WeCom Source's long connection; empty sends none. */
+  wecomChatId: z.string().trim().max(200).default('')
+    .transform(value => value.startsWith('wecom:') ? value.slice('wecom:'.length) : value),
 }).strict()
 export const EvalConfigSchema = z.object({
   mode: z.enum(['off', 'observe', 'auto']).default('observe'),

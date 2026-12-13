@@ -1,14 +1,14 @@
 /** Eval status view (Decision log) and Eval settings group (Policy rules, per-Source admission, and assessor settings). */
 import { useState } from 'react'
 import { ADMISSION_DEFAULTS, ADMISSION_OPTIONS, type Admission, type AdmissionCell } from '../admission.ts'
-import type { AdmissionRowView } from '../sources/kind.ts'
+import type { AdmissionRowView, FieldSpec } from '../sources/kind.ts'
 import { LIMITS } from '../limits.ts'
 import { DECISION_FILTERS, DECISION_KINDS, usePoll, type DecisionFilter, type Settings, type SourceView } from './api.ts'
 import { Button, DisclosureRow, Icon, InfoTip, Input, Pill, SegmentedControl, Switch } from './controls.tsx'
 import { SaveBar } from './draft.tsx'
 import { useAction, usePanel } from './provider.tsx'
 import { DecisionLine } from './rows.tsx'
-import { ConfigHistory, Field, Fields, ModelField, SourceField, numberOf, useBlockDraft, useSettings } from './settings-kit.tsx'
+import { ConfigHistory, Field, Fields, ModelField, RowsField, SourceField, numberOf, useBlockDraft, useSettings } from './settings-kit.tsx'
 import { localized, valueLabel, when } from './text.ts'
 import { Hint, LabelValue, LoadMore, LoadState, Section, StatusHead } from './widgets.tsx'
 
@@ -189,6 +189,11 @@ function PolicyBlock() {
   </form>
 }
 
+const DREAMING_HEADERS = { key: 'headers', type: 'rows', label: { zh: '请求头', en: 'Headers' },
+  hint: { zh: '通常只需 Authorization；名称不区分大小写。', en: 'Usually just Authorization; header names are case-insensitive.' },
+  columns: [{ key: 'name', type: 'text', label: { zh: '名称', en: 'Name' } },
+    { key: 'value', type: 'text', label: { zh: '值', en: 'Value' } }] } as const satisfies Extract<FieldSpec, { type: 'rows' }>
+
 function EvalBlock() {
   const { t } = usePanel()
   const block = useSettings().settings.blocks.eval
@@ -219,6 +224,25 @@ function EvalBlock() {
         <Field label={t('dreamingInterval')} hint={t('dreamingIntervalHint')}>
           <Input type="number" min={1} max={168} required value={String(value.dreaming.intervalHours)}
             onChange={event => edit({ dreaming: { ...value.dreaming, intervalHours: numberOf(event.target.value) ?? value.dreaming.intervalHours } })} />
+        </Field>
+        <Field label={t('dreamingWebhook')} hint={t('dreamingWebhookHint')}>
+          <Input className="dt-mono" type="url" spellCheck={false} placeholder="https://example.com/dreaming"
+            value={value.dreaming.webhookUrl}
+            onChange={event => edit({ dreaming: { ...value.dreaming, webhookUrl: event.target.value } })} />
+        </Field>
+        <RowsField field={DREAMING_HEADERS} value={value.dreaming.webhookHeaders} saved={saved.dreaming.webhookHeaders}
+          labels={{}} refreshLabels={undefined}
+          onChange={next => edit({ dreaming: { ...value.dreaming, webhookHeaders: next as { name: string; value: string }[] } })} />
+        <Field label={t('dreamingWecom')} hint={t('dreamingWecomHint')}>
+          <textarea className="dt-textarea dt-mono" rows={2} spellCheck={false}
+            aria-label={t('dreamingWecom')} value={value.dreaming.wecomGroupUrls.join('\n')}
+            onChange={event => edit({ dreaming: { ...value.dreaming,
+              wecomGroupUrls: event.target.value.split('\n').map(line => line.trim()).filter(Boolean) } })} />
+        </Field>
+        <Field label={t('dreamingWecomChat')} hint={t('dreamingWecomChatHint')}>
+          <Input className="dt-mono" spellCheck={false} placeholder="wrOBB..."
+            value={value.dreaming.wecomChatId}
+            onChange={event => edit({ dreaming: { ...value.dreaming, wecomChatId: event.target.value } })} />
         </Field>
       </Section>
     </Fields>

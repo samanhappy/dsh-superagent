@@ -30,12 +30,15 @@ import { evalsHealth } from './views/overview.ts'
 import { TextCache } from './cache.ts'
 import { Effects } from './effects.ts'
 import { Prompts } from './prompts.ts'
+import { buildModelCatalog } from './models.ts'
 import { registerHttp, type HttpHost } from './http.ts'
 import type { LinkTarget } from './views/records.ts'
 import { candidateCard, repliedTo, sourceLink, type LinkHost } from './links.ts'
 import { eventNotice, followupNotice } from './notices.ts'
 import { pullEndNotices } from '../sources/github-pull.ts'
 import { HealthBoard } from '../infra/health.ts'
+import { truncatedImText } from '../infra/text.ts'
+import { postJson, postWecomGroup, truncateBytes, WECOM_GROUP_MAX_BYTES } from '../infra/webhook.ts'
 import { Outbox } from './outbox.ts'
 import { ForwardingOutbox } from './forward.ts'
 import { Dreaming } from './dreaming.ts'
@@ -164,6 +167,12 @@ export class Runtime extends Service implements SourceHost {
         deliver: (id, content) => sessions.prompt(masterId, id, content, 'steer'), images: triggerImages,
         candidateCard: candidate => candidateCard(links, candidate) })
       const outbox = this.outbox = new Outbox({ store, effects, sources, commands, paused: () => this.paused() })
+      // Deployment-level notifications (the dreaming summary): durable retries, no Source and no panel health entry.
+      effects.handle('webhook', async ({ format, url, text, headers }, id) => {
+        const summary = truncatedImText(text)
+        if (format === 'wecom') await postWecomGroup(url, truncateBytes(summary, WECOM_GROUP_MAX_BYTES))
+        else await postJson(url, headers ?? [], { id, text: summary })
+      }, { retry: [2000, 60_000], quiet: true })
       // Replies of a Source with feedback targets queue one copy per target; notices and the primary path stay unchanged.
       const replies = new ForwardingOutbox(outbox, { store, sources })
       const { assessor, executor } = this
@@ -191,7 +200,10 @@ export class Runtime extends Service implements SourceHost {
       const evaluateDue = () => { engine.evaluateDue(); evals.set(evalsHealth(store)) }
       this.dreaming = new Dreaming({ store, sessions, settings: () => store.settings(),
         configured: () => setup.configured(), paused: () => this.paused(), closing: () => this.closing(),
+        publish: text => this.reportDreaming(text),
         report: error => ctx.logger.warn('dsh-superagent: dreaming failed: %s', String(error)) })
+      // Follow the main Session's turn so a review's closing message reaches the configured summary targets.
+      this.disposers.push(ctx.on('session/event', (session, event) => { if (session.id === masterId) this.dreaming.observe(event) }))
       const passes = this.passes = new Passes({ engine: { receive: trigger => engine.receive(trigger), evaluateDue }, effects,
         health: this.runtimeHealth, lifetime: this.lifetime, configured: () => setup.configured(), closing: () => this.closing() })
       this.sourceDeps = { store, engine, outbox: replies, commands, sources, get ready() { return runtime.ready },
@@ -239,6 +251,26 @@ export class Runtime extends Service implements SourceHost {
   idle(): Promise<void> { return this.passes.idle() }
   pump(): Promise<void> { return this.passes.pump() }
   sendReplies(): Promise<void> { return this.outbox.sent() }
+  /** Queues the dreaming summary to every target the Eval settings name, once per run, and returns their ids. */
+  reportDreaming(text: string): { queued: string[] } {
+    const { webhookUrl, webhookHeaders, wecomGroupUrls, wecomChatId } = this.store.settings().eval.dreaming
+    // A queued WeCom message waits for its Source; when the Source is not installed or is off, say so instead of retrying forever.
+    const chat = wecomChatId && this.sources.instance('wecom')?.enabled ? wecomChatId : ''
+    if (wecomChatId && !chat) this.ctx.logger.warn('dsh-superagent: the dreaming summary was not sent to WeCom: the WeCom Source is off')
+    if (!webhookUrl && !wecomGroupUrls.length && !chat) return { queued: [] }
+    // A run's summary keeps one ID per target, so a repeated call within that run does not post twice.
+    const at = this.store.get(KV.dreaming.lastRun) ?? new Date().toISOString()
+    const queued = [...webhookUrl ? ['webhook'] : [], ...wecomGroupUrls.map((_url, index) => `wecom-${index + 1}`),
+      ...chat ? ['wecom'] : []]
+    this.store.atomic(() => {
+      if (webhookUrl) this.effects.enqueue('webhook', key('dreaming-report', at, 'webhook'), { format: 'json', url: webhookUrl, text, headers: webhookHeaders })
+      wecomGroupUrls.forEach((url, index) => this.effects.enqueue('webhook', key('dreaming-report', at, `wecom-${index + 1}`), { format: 'wecom', url, text }))
+      if (chat) this.outbox.send({ id: key('dreaming-report', at, 'wecom'),
+        channel: { source: 'wecom', thread: `wecom:${chat}`, address: { chatId: chat } },
+        text: truncatedImText(text), kind: 'notice' })
+    })
+    return { queued }
+  }
   private closing(): boolean { return this.closingFlag }
   /** Hold evaluation, dispatch, and outbound delivery while paused or awaiting setup; sources still record incoming triggers. */
   private paused(): boolean { return !this.setup.configured() || this.store.settings().paused }
@@ -269,7 +301,7 @@ export class Runtime extends Service implements SourceHost {
       get setupProblem() { return setup.problem }, get feishuProblem() { return setup.feishuProblem },
       get gitlabProblem() { return setup.gitlabProblem }, get pingcodeProblem() { return setup.pingcodeProblem },
       configured: () => setup.configured(), links: () => runtime.links(), ticketEnvironment: ticket => runtime.ticketEnvironment(ticket),
-      checkSetup: () => { setup.check() }, requestPass: () => { passes.request() }, models: () => this.ctx.sessionController.modelCatalog() }
+      checkSetup: () => { setup.check() }, requestPass: () => { passes.request() }, models: () => buildModelCatalog(this.ctx) }
   }
   /** Idempotent stop; concurrent or repeated calls share the same shutdown promise. */
   stop(): Promise<void> { return this.stopping ??= this.shutdown() }

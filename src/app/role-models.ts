@@ -16,29 +16,8 @@ export async function initializeRoleModel(ctx: Context, agent: Agent, model: Rol
   if (!model) return
   if (agent.session.requestHeader() || agent.session.snapshotEvents().some(event => event.type === 'model/selection')) return
   const selected = await resolveRoleModel(ctx, model)
-  // Avoid selectModel because it mutates the global DSH default; inject the selection for the initial request only.
+  // Avoid selectModel because it mutates the global DSH default; the Session's own selection projection routes its next step
+  // from this event, and the prompt variables follow that selection.
   agent.session.append('model/selection', selected)
-  let initial = true
-  let assembled: ModelSelection | undefined
-  agent.ctx.effect(() => {
-    const disposers = [
-      agent.ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
-        const selection = initial ? selected : undefined
-        const result = await next()
-        assembled = selection
-        return selection ? { ...result, variables: { ...result.variables, provider: selection.provider, model: selection.model } } : result
-      }, { prepend: true }),
-      agent.ctx.on('agent/request', async (_payload, next) => {
-        const result = await next()
-        if (!assembled) return result
-        const { reasoningEffort: _inherited, ...rest } = result
-        return { ...rest, ...assembled }
-      }, { prepend: true }),
-      ctx.on('session/event', (session, event) => {
-        if (session === agent.session && (event.type === 'request/header' || event.type === 'model/selection')) initial = false
-      }),
-    ]
-    return () => disposers.forEach(dispose => dispose())
-  })
   await ctx.sessionPersistence.flush()
 }

@@ -9,14 +9,14 @@ export interface ForwardingHost {
   readonly sources: Pick<SourceRegistry, 'instance' | 'check'>
 }
 /** The part of a Source's configuration the forwarding layer reads; other kinds simply have no targets. */
-type FeedbackConfig = Record<string, unknown> & { feedbackUrls?: { id: string; url: string }[] }
+type FeedbackConfig = Record<string, unknown> & { feedbackUrls?: { id: string }[]; feedbackWebhookUrl?: string }
 
 /**
- * Wraps the Outbox so that each reply of a Ticket whose origin Source lists `feedbackUrls` is also queued once per
- * target, with its own receipt: a target that fails retries alone, and a target that is gone drops without resending the
- * others. The primary message is queued after every extra target accepted the text, so a Channel limit refuses the whole
- * reply before anything goes out. Acknowledgements and notices are not forwarded; neither are replies whose primary
- * Channel is already one of the targets.
+ * Wraps the Outbox so that each reply of a Ticket whose origin Source lists `feedbackUrls` or a `feedbackWebhookUrl` is
+ * also queued once per target, with its own receipt: a target that fails retries alone, and a target that is gone drops
+ * without resending the others. The primary message is queued after every extra target accepted the text, so a Channel
+ * limit refuses the whole reply before anything goes out. Acknowledgements and notices are not forwarded; neither are
+ * replies whose primary Channel is already one of the targets.
  */
 export class ForwardingOutbox implements OutboxPort {
   constructor(private readonly inner: OutboxPort, private readonly host: ForwardingHost) {}
@@ -55,8 +55,11 @@ export class ForwardingOutbox implements OutboxPort {
     const origin = this.host.store.tickets.get(ticketId)?.origin
     return origin ? this.host.store.triggers.get(origin.triggerId)?.source : undefined
   }
-  private feedbackTargets(source: string): { id: string; url: string }[] {
+  /** The webhook first, then the group bots: the same order the HTTP Source uses to choose its primary Channel. */
+  private feedbackTargets(source: string): { id: string }[] {
     const config = this.host.sources.instance<FeedbackConfig>(source)?.config
-    return config?.feedbackUrls ?? []
+    const urls = config?.feedbackUrls ?? []
+    // Keep this id in step with the HTTP Source's own Channel address (`WEBHOOK_TARGET` in sources/http.ts).
+    return config?.feedbackWebhookUrl ? [{ id: 'webhook' }, ...urls] : urls
   }
 }
