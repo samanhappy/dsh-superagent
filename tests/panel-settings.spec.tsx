@@ -51,7 +51,8 @@ it('saves the Eval block on the Policy settings and the Executor with its execut
   const [workerProvider, workerModel, effort] = all('.dt-model input')
   await type(workerProvider as HTMLInputElement, 'worker-provider'); await type(workerModel as HTMLInputElement,
     'worker-model'); await type(effort as HTMLInputElement, 'high')
-  expect([...document.querySelectorAll('#dt-worker-model-efforts option')].map(option => option.getAttribute('value'))).toEqual(['high'])
+  expect(all(`.dt-combo-list[aria-label="${zh.modelEffort}"] [role="option"]`)
+    .map(option => option.querySelector('.dt-combo-option-label')?.textContent)).toEqual(['High'])
   await click(zh.save)
   expect(server.settings.executor).toEqual({ maxWorkers: 5, directory: '/srv/work', repository: '', baseBranch: '',
     prepare: 'git worktree add "$DSH_SUPERAGENT_DIR"', blockedCommands: ['gh-personal', 'gh.other'], model: { provider: 'worker-provider',

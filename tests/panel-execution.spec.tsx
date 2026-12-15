@@ -139,6 +139,34 @@ it('keeps what a person types in the Execution settings, converting it once on s
   expect(server.settings.executor).toMatchObject({ blockedCommands: ['gh-personal', 'gh-other'], directory: '/srv/my work', maxWorkers: 2 })
 })
 
+it('suggests providers, models and reasoning efforts from the catalog while still accepting a typed provider', async () => {
+  await mount()
+  await click(zh['tab.execution'])
+  await click(find(zh['tab.settings'], '.dt-status-head button'))
+  const provider = () => field<HTMLInputElement>(zh.modelProvider), model = () => field<HTMLInputElement>(zh.modelName),
+    effort = () => field<HTMLInputElement>(zh.modelEffort)
+  const options = () => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+  const labels = () => options().map(option => option.querySelector('.dt-combo-option-label')?.textContent)
+  await act(async () => { provider().focus() })
+  expect(labels()).toEqual(['Worker provider'])
+  await act(async () => { options()[0]!.click() })
+  expect(provider().value).toBe('worker-provider')
+  await act(async () => { model().focus() })
+  expect(labels()).toEqual(['Worker model'])
+  await act(async () => { options()[0]!.click() })
+  expect(model().value).toBe('worker-model')
+  await act(async () => { effort().focus() })
+  expect(labels()).toEqual(['High'])
+  await act(async () => { options()[0]!.click() })
+  expect(effort().value).toBe('high')
+  // A provider the catalog does not list can still be typed; the choices are suggestions, not a closed list.
+  await type(provider(), 'custom-provider')
+  expect(provider().value).toBe('custom-provider')
+  await click(zh.save)
+  expect(server.requests.find(request => request.path === 'settings/executor')?.body).toMatchObject(
+    { value: { model: { provider: 'custom-provider', model: 'worker-model', reasoningEffort: 'high' } } })
+})
+
 it('says why an Input was not delivered on its Ticket\'s page, in either language', async () => {
   const t1 = server.ticketDetails.t1!
   server.ticketDetails.t1 = { ...t1, stage: 'person', action: 'delivery', deliveryError: 'feishu: message recalled' }

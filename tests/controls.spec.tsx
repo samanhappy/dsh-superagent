@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { act, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it } from 'vitest'
-import { Modal, SegmentedTabs } from '../src/client/controls.tsx'
+import { Combobox, Modal, SegmentedTabs } from '../src/client/controls.tsx'
 
 declare global { var IS_REACT_ACT_ENVIRONMENT: boolean }
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
@@ -95,4 +95,45 @@ it('moves the tab selection with arrow keys and wraps at the ends', async () => 
   expect(seen).toEqual(['c', 'a'])
   expect(container.querySelector('[aria-selected="true"]')?.textContent).toBe('a')
   act(() => { root.unmount() })
+})
+
+it('lets a suggestion be picked from the combobox list, filtered while typing, while an unlisted value stays editable', async () => {
+  const seen: string[] = []
+  function Harness() {
+    const [value, setValue] = useState('')
+    return <Combobox value={value} onChange={next => { seen.push(next); setValue(next) }} label="Providers"
+      toggleLabel="Show providers" options={[{ value: 'tencent', label: 'Tencent Cloud' }, { value: 'worker', label: 'Worker' }]} />
+  }
+  const container = document.createElement('div'); document.body.append(container)
+  const root = createRoot(container)
+  await act(async () => { root.render(<Harness />) })
+  const input = container.querySelector<HTMLInputElement>('[role="combobox"]')!
+  const options = () => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+  const labels = () => options().map(option => option.querySelector('.dt-combo-option-label')?.textContent)
+  await act(async () => { input.focus() })
+  expect(labels()).toEqual(['Tencent Cloud', 'Worker'])
+  await act(async () => { document.querySelector('[role="listbox"]')!.dispatchEvent(new Event('scroll')) })
+  expect(document.querySelector('[role="listbox"]')).not.toBeNull()
+  await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })) })
+  expect(document.querySelector('[role="option"][data-active="true"]')?.textContent).toContain('Tencent Cloud')
+  await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+  expect(input.value).toBe('tencent')
+  expect(seen).toEqual(['tencent'])
+  expect(document.querySelector('[role="listbox"]')).toBeNull()
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'work')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(labels()).toEqual(['Worker'])
+  await act(async () => { options()[0]!.click() })
+  expect(input.value).toBe('worker')
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'custom-provider')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(input.value).toBe('custom-provider')
+  expect(seen.at(-1)).toBe('custom-provider')
+  expect(document.querySelector('[role="listbox"]')).toBeNull()
+  act(() => { root.unmount() })
+  container.remove()
 })

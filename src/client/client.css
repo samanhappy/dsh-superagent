@@ -229,6 +229,16 @@ div.dt-preview-head { color: var(--dsw-alias-label-secondary); }
 .dt-input input::placeholder { color: var(--dsw-alias-label-dimmed); }
 .dt-input input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
 .dt-field .dt-input, .dt-search .dt-input, .dt-add-skill .dt-input { display: flex; width: 100%; }
+.dt-combo { padding-right: 4px; }
+.dt-combo-toggle { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--dsw-alias-label-tertiary); cursor: pointer; }
+.dt-combo-toggle:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
+.dt-combo-toggle:disabled { cursor: default; opacity: 0.5; }
+.dt-combo-list { position: fixed; z-index: 1050; box-sizing: border-box; margin: 0; padding: 4px; list-style: none; overflow: auto; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: 12px; background: var(--dsw-alias-bg-layer-2); box-shadow: var(--dsw-elevation-prominent); color: var(--dsw-alias-label-primary); font: inherit; font-size: 14px; line-height: 22px; }
+.dt-combo-option { display: flex; flex-direction: column; gap: 1px; padding: 6px 8px; border-radius: 8px; cursor: pointer; }
+.dt-combo-option[data-active] { background: var(--dsw-alias-interactive-bg-hover); }
+.dt-combo-option[aria-selected='true'] .dt-combo-option-label { font-weight: 500; }
+.dt-combo-option-label, .dt-combo-option-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dt-combo-option-value { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-caption); }
 .dt-switch { box-sizing: border-box; flex: 0 0 auto; width: 36px; height: 20px; padding: 2px; border: 0; border-radius: 10px; background: var(--dsw-alias-border-l3); cursor: pointer; }
 .dt-switch[aria-checked='true'] { background: var(--dsw-alias-brand-primary); }
 .dt-switch:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; }

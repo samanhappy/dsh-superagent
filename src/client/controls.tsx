@@ -2,7 +2,7 @@
  * Context-free UI primitives styled with `--dsw-alias-*` tokens.
  * Mirrors DSH ui-primitives markup and keyboard behavior without coupling to its internal package API.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type KeyboardEvent,
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type KeyboardEvent,
   type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 
@@ -127,6 +127,117 @@ export function SegmentedControl<V extends string>({ options, value, onChange, l
 export function Input({ icon, className, ...rest }: { icon?: ReactNode; className?: string } & InputHTMLAttributes<HTMLInputElement>) {
   return <span className={cx('dt-input', className)}>{icon !== undefined && <span
     className="dt-input-icon">{icon}</span>}<input {...rest} /></span>
+}
+
+export interface ComboboxOption {
+  readonly value: string
+  readonly label?: string
+}
+/**
+ * Editable combobox with a panel-styled suggestion list; the native datalist popup cannot take the panel's tokens.
+ * The input stays authoritative: an unlisted value is kept as typed, and a suggestion replaces it only when picked.
+ */
+export function Combobox({ id, value, onChange, options, placeholder, label, toggleLabel, disabled }: {
+  id?: string; value: string; onChange: (next: string) => void; options: readonly ComboboxOption[]
+  placeholder?: string; label: string; toggleLabel: string; disabled?: boolean
+}) {
+  const uid = useId()
+  const listId = `${uid}-listbox`
+  const root = useRef<HTMLSpanElement>(null), input = useRef<HTMLInputElement>(null), list = useRef<HTMLUListElement>(null)
+  const [open, setOpen] = useState(false)
+  const [typed, setTyped] = useState<string | null>(null)
+  const [active, setActive] = useState(-1)
+  const query = typed?.trim().toLowerCase()
+  const shown = query ? options.filter(option => `${option.label ?? ''} ${option.value}`.toLowerCase().includes(query)) : options
+  const activeIndex = active >= 0 && active < shown.length ? active : -1
+  const activeOption = activeIndex >= 0 ? shown[activeIndex] : undefined
+  const showList = open && shown.length > 0
+  const close = () => { setOpen(false); setTyped(null); setActive(-1) }
+  const pick = (option: ComboboxOption) => { onChange(option.value); close() }
+  useLayoutEffect(() => {
+    const anchor = root.current, menu = list.current
+    if (!showList || !anchor || !menu) return
+    const margin = 12, gap = 6
+    const rect = anchor.getBoundingClientRect()
+    const width = Math.min(Math.max(rect.width, 220), window.innerWidth - margin * 2)
+    const below = window.innerHeight - rect.bottom - gap - margin
+    const above = rect.top - gap - margin
+    const aboveFirst = menu.scrollHeight > below && above > below
+    menu.style.left = `${Math.max(margin, Math.min(rect.left, window.innerWidth - margin - width))}px`
+    menu.style.width = `${width}px`
+    menu.style.maxHeight = `${Math.max(120, Math.min(aboveFirst ? above : below, 320))}px`
+    menu.style.top = `${aboveFirst ? rect.top - gap - Math.min(menu.scrollHeight, above) : rect.bottom + gap}px`
+    menu.style.visibility = 'visible'
+  }, [showList, shown.length])
+  useEffect(() => {
+    if (!showList) return
+    const outside = (event: Event) => {
+      const target = event.target instanceof Node ? event.target : null
+      if (target && (root.current?.contains(target) || list.current?.contains(target))) return
+      close()
+    }
+    const dismiss = () => close()
+    const scroll = (event: Event) => {
+      if (event.target instanceof Node && list.current?.contains(event.target)) return
+      close()
+    }
+    document.addEventListener('pointerdown', outside, true)
+    window.addEventListener('resize', dismiss)
+    window.addEventListener('scroll', scroll, true)
+    window.addEventListener('blur', dismiss)
+    return () => {
+      document.removeEventListener('pointerdown', outside, true)
+      window.removeEventListener('resize', dismiss)
+      window.removeEventListener('scroll', scroll, true)
+      window.removeEventListener('blur', dismiss)
+    }
+  }, [showList])
+  useEffect(() => {
+    if (!showList || activeIndex < 0) return
+    document.getElementById(`${listId}-${activeIndex}`)?.scrollIntoView?.({ block: 'nearest' })
+  }, [showList, activeIndex, listId])
+  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (options.length === 0) return
+      event.preventDefault()
+      if (!open) {
+        setOpen(true); setTyped(null); setActive(event.key === 'ArrowDown' ? 0 : options.length - 1)
+      } else if (shown.length > 0) {
+        setActive(event.key === 'ArrowDown' ? (activeIndex + 1) % shown.length : activeIndex <= 0 ? shown.length - 1 : activeIndex - 1)
+      }
+      return
+    }
+    if (event.key === 'Enter' && showList && activeOption) { event.preventDefault(); pick(activeOption) }
+    else if (event.key === 'Escape' && open) { event.preventDefault(); close() }
+    else if (event.key === 'Tab' && open) close()
+  }
+  return <>
+    <span ref={root} className="dt-input dt-combo">
+      <input ref={input} id={id} value={value} placeholder={placeholder} disabled={disabled} spellCheck={false} autoComplete="off"
+        role="combobox" aria-expanded={showList} aria-controls={showList ? listId : undefined}
+        aria-autocomplete="list" aria-activedescendant={activeOption ? `${listId}-${activeIndex}` : undefined}
+        onChange={event => { onChange(event.target.value); setTyped(event.target.value); setActive(-1); setOpen(true) }}
+        onFocus={() => { if (options.length > 0) { setOpen(true); setTyped(null); setActive(-1) } }}
+        onClick={() => { if (options.length > 0 && !open) { setOpen(true); setTyped(null); setActive(-1) } }}
+        onKeyDown={onKeyDown} />
+      {options.length > 0 && <button type="button" className="dt-combo-toggle" tabIndex={-1} aria-label={toggleLabel}
+        disabled={disabled} onPointerDown={event => event.preventDefault()}
+        onClick={() => {
+          if (open) close()
+          else { input.current?.focus(); setTyped(null); setActive(-1); setOpen(true) }
+        }}><Icon name="chevron-down" size={14} /></button>}
+    </span>
+    {showList && createPortal(<ul ref={list} id={listId} role="listbox" aria-label={label} className="dt-combo-list"
+      style={{ visibility: 'hidden' }} onPointerDown={event => event.preventDefault()}>
+      {shown.map((option, index) => <li key={option.value} id={`${listId}-${index}`} role="option"
+        aria-selected={option.value === value} data-active={index === activeIndex ? 'true' : undefined} className="dt-combo-option"
+        onPointerMove={() => setActive(index)} onClick={() => pick(option)}>
+        <span className="dt-combo-option-label">{option.label ?? option.value}</span>
+        {option.label !== undefined && option.label !== option.value
+          && <span className="dt-combo-option-value">{option.value}</span>}
+      </li>)}
+    </ul>, document.body)}
+  </>
 }
 
 export function Switch({ checked, onChange, label,
