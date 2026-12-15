@@ -1,0 +1,30 @@
+src/client/client.css
+  h_18676a549cd52a 232-241
+src/client/controls.tsx
+  h_18676a549cd52a 5,132-242
+src/client/eval.tsx
+  h_18676a549cd52a 217
+src/client/execution.tsx
+  h_18676a549cd52a 97
+src/client/locales.ts
+  h_18676a549cd52a 451
+src/client/settings-kit.tsx
+  h_18676a549cd52a 7,72,84-91,98-99
+tests/controls.spec.tsx
+  h_18676a549cd52a 7,99-139
+tests/panel-execution.spec.tsx
+  h_18676a549cd52a 142-169
+tests/panel-settings.spec.tsx
+  h_18676a549cd52a 54-55
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "6fa4b546f1e0fa00101356b668cbd3cd78aab346",
+  "prompts": {},
+  "humans": {
+    "h_18676a549cd52a": {
+      "author": "samanhappy <samanhappy@gmail.com>"
+    }
+  }
+}
