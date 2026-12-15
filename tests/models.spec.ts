@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { buildModelCatalog } from '../src/app/models.ts'
+import { inject } from '../src/index.ts'
 
 const contexts: Context[] = []
 afterEach(async () => { await Promise.all(contexts.splice(0).map(ctx => ctx.fiber.dispose())); vi.restoreAllMocks() })
@@ -42,4 +43,24 @@ it('isolates a provider whose catalog lookup fails, and drops one that lists no 
   const { ctx } = fixture({ one: [{ id: 'm1', name: 'Model one' }], empty: [], broken: new Error('catalog offline') })
   expect(await buildModelCatalog(ctx)).toMatchObject({ routableProviders: ['one'], groups: [{ id: 'one' }],
     failures: [{ id: 'broken', name: 'BROKEN', message: 'catalog offline' }] })
+})
+
+it('declares the default-model service so Cordis lets the catalog read it from the plugin fiber', async () => {
+  const ctx = new Context(); contexts.push(ctx)
+  const services: Record<string, unknown> = Object.fromEntries(inject.map(name => [name, {}]))
+  services.llm = {
+    listProviders: () => [{ id: 'two', name: 'TWO' }],
+    listModels: async () => [{ id: 'm2', name: 'Model two', provider: 'two' }],
+    resolveModelInfo: async (provider: string, model: string) => ({ provider, id: model, name: model }),
+  }
+  services.agentDefaultModel = { currentSelection: () => ({ provider: 'two', model: 'm2' }) }
+  // A sibling plugin provides the Host services, so Cordis only admits a plugin's declared injects.
+  await ctx.plugin({ name: 'host', apply(host) {
+    for (const [name, service] of Object.entries(services)) host.provide(name, service)
+  } }).await()
+  let catalog: Awaited<ReturnType<typeof buildModelCatalog>> | undefined
+  await ctx.plugin({ name: 'superagent-models', inject: [...inject], async apply(plugin) {
+    catalog = await buildModelCatalog(plugin)
+  } }).await()
+  expect(catalog?.default).toEqual({ provider: 'two', model: 'm2' })
 })
