@@ -1,0 +1,23 @@
+docs/006-deployment.md
+  s_217ff5f92046a7::t_a049b404829c3e 162,174
+docs/agents/git-workflow.md
+  s_217ff5f92046a7::t_988f8bd9f2a354 17
+pnpm-workspace.yaml
+  s_217ff5f92046a7::t_de808b1dddee77 2-79
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "1909e0cba2468a611cbb3f0e93efb29bb324c225",
+  "prompts": {},
+  "sessions": {
+    "s_217ff5f92046a7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26997-b608-70b3-a8d3-67ad544374bc",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "samanhappy <samanhappy@gmail.com>"
+    }
+  }
+}
