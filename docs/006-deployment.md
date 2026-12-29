@@ -159,7 +159,7 @@ The HTTP endpoint's URL and headers, the webhook URL and its headers, and the gr
 Run this block once, on a machine that has no `superagent` profile yet:
 
 ```sh
-npm install -g @deepseek-ai/dsh@0.3.0-rc.1
+npm install -g @deepseek-ai/dsh@0.4.0-rc.1
 git clone <this repository> dsh-superagent && cd dsh-superagent
 pnpm install && pnpm build
 dsh superagent --from-default-profile web --dump-config > /dev/null
@@ -171,7 +171,7 @@ The pinned version above is public; other versions must satisfy `engines.dsh` in
 The package is also published on npm, so the checkout and build steps can be replaced by a normal plugin install once the profile exists:
 
 ```sh
-npm install -g @deepseek-ai/dsh@0.3.0-rc.1
+npm install -g @deepseek-ai/dsh@0.4.0-rc.1
 dsh superagent --from-default-profile web --dump-config > /dev/null
 dsh plugin --profile superagent add @samanhappy/dsh-superagent
 ```

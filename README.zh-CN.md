@@ -41,7 +41,7 @@ dsh-superagent 是一个面向团队所关注仓库的主动式编码 agent，�
 本 fork 跟踪的是一个公开的研究原型，因此请把兼容性当作持续变化的对象，而不是承诺：
 
 - **上游可能继续演进。** 如果 `deepseek-ai/dsh-superagent-prototype` 持续迭代，它的新提交会改到本 fork 扩展的同一批文件——`cordis.patch.yml`、preset 行、prompt 段落、面板、`package.json` 的 exports、`docs/`、`tests/`。rebase 到这些改动上会产生冲突，而 prompt 或 preset 代码的冲突可能在不报错的情况下改变 agent 行为。
-- **DeepSeek Harness 仍是 alpha，且版本锁定。** peer 依赖要求 `^0.3.0-rc.1`，dev 依赖锁定在 `0.3.0-rc.1`。移植到 `0.3.0-rc.1` 已通过 `pnpm check`；在该版本上的桌面冒烟验证（安装、启动、面板渲染）尚待执行，除此之外，每个新的 DSH 版本都应视为未验证，直到测过为止。新的 DSH 版本可能改变这些 Source 调用的服务以及 bundle patch 格式；移植这些改动只能手工完成，在完成之前本 fork 会落后于上游。
+- **DeepSeek Harness 仍是 alpha，且版本锁定。** peer 依赖要求 `^0.4.0-rc.1`，dev 依赖锁定在 `0.4.0-rc.1`。移植到 `0.4.0-rc.1` 已通过 `pnpm check`；在该版本上的桌面冒烟验证（插件管理刷新、加载与面板渲染）已通过，除此之外，每个新的 DSH 版本都应视为未验证，直到测过为止。新的 DSH 版本可能改变这些 Source 调用的服务以及 bundle patch 格式；移植这些改动只能手工完成，在完成之前本 fork 会落后于上游。
 - **硬分叉是双向漂移。** 上游的缺陷修复与安全修复不会自动到达这里；本 fork 的改进（尤其是新增的四个 Source）也基本不会被上游团队合并。两者不保证持续兼容。
 - **不承诺线缆级兼容。** Source 的配置与状态数据库属于本 fork；数据库 schema 随代码演进，被新版本迁移过的状态目录无法被旧版本打开。升级前请按 [docs/006-deployment.md](docs/006-deployment.md) 的说明备份 `stateDir`。
 
